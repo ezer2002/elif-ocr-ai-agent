@@ -1,3 +1,9 @@
+__pycache__/
+*.pyc
+*.pyo
+temp_uploads/
+.env
+*.md
 # Version control
 .git/
 .gitignore
