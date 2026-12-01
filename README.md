@@ -1,308 +1,137 @@
 # Elif OCR Service
 
-[![Python](https://img.shields.io/badge/Python-3.8%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-00A393?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
-[![Gemini AI](https://img.shields.io/badge/Gemini%20AI-4285F4?logo=google&logoColor=white)](https://ai.google.dev/)
-[![License](https://img.shields.io/badge/License-Unlicensed-lightgrey.svg)]()
+A FastAPI microservice that extracts structured data from uploaded documents (PDF or image), using a three-level fallback chain: OpenAI GPT-4o, then Google Gemini, then Tesseract OCR.
 
-Elif OCR Service is a Python FastAPI microservice that extracts structured data from uploaded documents for the pet transit platform.
-It uses Google Gemini 1.5 Flash first, then falls back to Tesseract OCR and regex parsing when Gemini is unavailable or fails.
+## Context and status
 
-## 📚 Table of Contents
+Elif OCR Service is the document-intelligence component of a pet transit
+platform. The platform's Angular frontend (`localhost:4200`) and Spring Boot
+backend (`localhost:8087`) call this service to read and validate uploaded
+documents. Those two applications are not part of this repository; this repo
+contains only the OCR service.
 
-- [✨ Features](#-features)
-- [🧩 Architecture](#-architecture)
-- [🛠️ Tech Stack](#-tech-stack)
-- [📋 Prerequisites](#-prerequisites)
-- [⚙️ Installation & Setup](#-installation--setup)
-- [🌍 Environment Variables](#-environment-variables)
-- [🔌 API Reference](#-api-reference)
-- [🔁 OCR Pipeline](#-ocr-pipeline)
-- [🗂️ Project Structure](#-project-structure)
-- [🔗 Integration](#-integration)
+## Features
 
-## ✨ Features
+- REST API that accepts **PDF, JPG, JPEG and PNG** uploads. Multi-page PDFs are converted page by page and the per-page results are merged.
+- **Three-level extraction chain.** Each AI level is accepted only when its confidence is above 0.4:
+  1. OpenAI `gpt-4o` (vision)
+  2. Google Gemini `gemini-2.5-flash`
+  3. Tesseract OCR (English + French) with regex parsing
+- **Relevance check:** the AI levels can reject a document that does not match the expected `documentType` and return a rejection reason.
+- **Normalized output:** document number, holder name, pet name, issue and expiry dates (ISO format), issuing organization, detected document type, confidence, document quality (`GOOD` / `MEDIUM` / `POOR`), missing fields, an `isExpired` flag, raw text and the extraction source.
+- CORS restricted to the platform's frontend and backend origins.
 
-- 🧠 Intelligent document extraction with Gemini 1.5 Flash for high-quality structured output.
-- 🔁 Automatic fallback to Tesseract OCR plus regex parsing if Gemini is unavailable.
-- 📄 Supports PDF, JPG, JPEG, and PNG uploads through a REST API.
-- 🕒 Detects expired documents and returns a clear `isExpired` flag.
-- 🧾 Extracts key fields such as document number, holder name, issue date, expiry date, issuing organization, and document type.
-- 🌐 Handles English and French documents.
-- 📊 Returns a confidence score, missing fields, warnings, raw text, and the extraction source.
-- 🔒 CORS is configured for the Angular frontend and Spring Boot backend used in the larger system.
+## Architecture
 
-## 🧩 Architecture
+| Layer | Technology |
+|---|---|
+| API | FastAPI, Uvicorn, python-multipart |
+| AI extraction | OpenAI SDK (`gpt-4o`), Google GenAI SDK (`gemini-2.5-flash`) |
+| OCR fallback | pytesseract / Tesseract (eng + fra), Pillow preprocessing |
+| PDF handling | pdf2image + Poppler |
+| Configuration | python-dotenv |
+| Packaging | Docker, Docker Compose |
+
+```mermaid
+flowchart TD
+    C[Client<br/>Spring Boot backend / Angular frontend] -->|POST /ocr/analyze| API[FastAPI]
+    API --> PDF{PDF?}
+    PDF -->|yes| CONV[pdf2image: one image per page]
+    PDF -->|no| L1
+    CONV --> L1[Level 1: OpenAI gpt-4o]
+    L1 -->|confidence ≤ 0.4 or error| L2[Level 2: Gemini 2.5 Flash]
+    L2 -->|confidence ≤ 0.4 or error| L3[Level 3: Tesseract + regex]
+    L1 --> N[Normalize result]
+    L2 --> N
+    L3 --> N
+    N --> R[JSON response]
+```
+
+## Repository layout
 
 ```text
-Angular Frontend (http://localhost:4200)
-						|
-						v
-Spring Boot Backend (http://localhost:8087)
-						|
-						v
-		 OCR Service (FastAPI)
-						|
-	 +--------+---------+
-	 |                  |
-	 v                  v
-Gemini 1.5 Flash   Tesseract OCR
-	 |                  |
-	 +--------+---------+
-						|
-						v
-	 Structured JSON Response
+.
+├── main.py              FastAPI app: CORS, startup checks, /health, /ocr/analyze, multi-page merge
+├── ocr_engine.py        Extraction levels (OpenAI, Gemini, Tesseract), parsing and normalization
+├── requirements.txt     Python dependencies
+├── Dockerfile           Python slim image with Tesseract (eng, fra) and Poppler
+├── docker-compose.yml   Service "ocr-agent" on port 8000, with healthcheck
+├── .env.example         Environment variable template
+└── .dockerignore / .gitignore / .gitattributes
 ```
 
-## 🛠️ Tech Stack
+Uploaded files are written temporarily to `temp_uploads/`, which is ignored by Git.
 
-| Layer | Technology | Purpose |
-| --- | --- | --- |
-| API Framework | FastAPI | REST endpoints and request handling |
-| ASGI Server | Uvicorn | Local development and production serving |
-| AI Extraction | Google Generative AI SDK | Vision-based structured document parsing |
-| OCR Engine | pytesseract / Tesseract | Fallback text extraction |
-| Image Processing | Pillow | Preprocessing for OCR accuracy |
-| PDF Conversion | pdf2image | Converts PDF pages to images |
-| Configuration | python-dotenv | Loads environment variables from `.env` |
-| Language | Python 3.x | Service implementation |
+## Prerequisites
 
-## 📋 Prerequisites
+- **With Docker (recommended):** Docker and Docker Compose.
+- **Without Docker:** Python 3.10+, the Tesseract binary with the French language pack, and Poppler.
+- At least one API key, OpenAI or Gemini. Without either, the service falls back to Tesseract only.
 
-### Option 1: Docker (Recommended — No Manual Setup)
-- Docker Desktop installed
-- Access to a Google Gemini API key (and OpenAI key for Level 1 OCR, optional)
+## Running locally
 
-### Option 2: Local Python Development
-- Python 3.8 or later
-- Tesseract OCR binary for Windows
-- Poppler for Windows, required by `pdf2image`
-- Access to a Google Gemini API key
-
-Useful links:
-
-- Tesseract for Windows: https://github.com/UB-Mannheim/tesseract/wiki
-- Poppler for Windows: install a Windows build compatible with `pdf2image`
-
-## ⚙️ Installation & Setup
-
-### 1. Clone the repository
-
-```bash
-git clone <repository-url>
-cd elif-ocr-service
-```
-
-### 2. Create a virtual environment
-
-```bash
-python -m venv .venv
-.venv\Scripts\activate
-```
-
-### 3. Install dependencies
-
-```bash
-pip install -r requirements.txt
-```
-
-### 4. Create your `.env` file
-
-```env
-GEMINI_API_KEY=your_google_gemini_api_key
-OCR_PORT=8000
-TESSERACT_CMD=C:\Program Files\Tesseract-OCR\tesseract.exe
-```
-
-### 5. Verify external binaries
-
-Ensure Tesseract and Poppler are installed and available on your machine. If Tesseract is installed in a different location, update `TESSERACT_CMD` accordingly.
-
-### 6. Start the service
-
-Run the app directly:
-
-```bash
-python main.py
-```
-
-Or start it with Uvicorn:
-
-```bash
-uvicorn main:app --reload --port 8000
-```
-
-## 🐳 Running with Docker
-
-### Recommended Approach (Zero Local Setup)
-
-Docker eliminates the need for manual Python, Tesseract, and Poppler installation on your machine.
-
-#### First Time Setup
-
-1. **Copy the environment template:**
+1. Create the environment file:
    ```bash
    cp .env.example .env
    ```
+   Variables in `.env.example`: `GEMINI_API_KEY`, `OPENAI_API_KEY`, `OCR_PORT`.
+   `TESSERACT_CMD` can optionally point to the Tesseract executable. The Docker image sets it to `/usr/bin/tesseract`.
 
-2. **Fill in your API keys in `.env`:**
-   ```env
-   GEMINI_API_KEY=your_actual_gemini_key_here
-   OPENAI_API_KEY=your_actual_openai_key_here (optional)
-   OCR_PORT=8000
-   ```
-
-3. **Build and start the service:**
+2. **With Docker Compose:**
    ```bash
    docker compose up --build
    ```
 
-#### Every Time After
+   **Without Docker:**
+   ```bash
+   python -m venv .venv && source .venv/bin/activate
+   pip install -r requirements.txt
+   uvicorn main:app --reload --port 8000
+   ```
 
-```bash
-docker compose up
-```
+3. Check that it is running:
+   ```bash
+   curl http://localhost:8000/health
+   # {"status": "ok", "service": "elif-ocr", "gemini_api_configured": true}
+   ```
 
-#### Stop the service
-
-```bash
-docker compose down
-```
-
-#### View logs
-
-```bash
-docker compose logs -f
-```
-
-#### What Happens Inside the Container
-
-- ✅ Python 3.11 environment
-- ✅ Tesseract OCR + French language pack
-- ✅ Poppler utilities for PDF handling
-- ✅ All Python dependencies installed
-- ✅ Service runs on `http://localhost:8000`
-
-#### Verify It's Running
-
-Open your browser or use curl:
-
-```bash
-curl http://localhost:8000/health
-```
-
-Expected response:
-```json
-{"status": "ok", "gemini_key": true, "openai_key": false}
-```
-
-#### Troubleshooting
-
-- **Port 8000 already in use?**
-  - Edit `docker-compose.yml` and change `8000:8000` to `8001:8000` for example
-  
-- **API keys not working?**
-  - Verify they're in `.env` (NOT `.env.example`)
-  - Restart the container: `docker compose down && docker compose up`
-  
-- **View container logs:**
-  ```bash
-  docker compose logs elif-ocr-agent
-  ```
-
-## 🌍 Environment Variables
-
-| Variable | Required | Default | Description |
-| --- | --- | --- | --- |
-| `GEMINI_API_KEY` | Yes | None | Google Gemini API key used for primary extraction |
-| `OCR_PORT` | No | `8000` | Port used when starting the service from `main.py` |
-| `TESSERACT_CMD` | No | `C:\Program Files\Tesseract-OCR\tesseract.exe` | Full path to the Tesseract executable |
-
-## 🔌 API Reference
+## API
 
 ### `GET /health`
 
-Returns the service status and whether Gemini is configured.
-
-#### Example response
-
-```json
-{
-	"status": "ok",
-	"service": "elif-ocr",
-	"gemini_api_configured": true
-}
-```
+Returns the service status and whether a Gemini key is configured.
 
 ### `POST /ocr/analyze`
 
-Accepts a multipart form upload with:
+Multipart form fields:
 
-- `file`: PDF, JPG, JPEG, or PNG
-- `documentType`: string describing the expected document type
-
-#### Example request
+| Field | Required | Description |
+|---|---|---|
+| `file` | yes | PDF, JPG, JPEG or PNG |
+| `documentType` | no (default `UNKNOWN`) | Expected document type, used by the relevance check |
 
 ```bash
-curl -X POST "http://localhost:8000/ocr/analyze" \
-	-F "file=@C:/path/to/document.pdf" \
-	-F "documentType=pet passport"
+curl -X POST http://localhost:8000/ocr/analyze \
+  -F "file=@document.pdf" \
+  -F "documentType=pet passport"
 ```
 
-#### Example success response
+On success the response is `{"success": true, "data": {...}}`, with the normalized fields listed under Features. On error it is `{"success": false, "error": "..."}`.
 
-```json
-{
-	"success": true,
-	"data": {
-		"documentNumber": "ABC123456",
-		"holderName": "Jane Doe",
-		"issueDate": "2024-01-15",
-		"expiryDate": "2026-01-15",
-		"issuingOrganization": "Ministry of Agriculture",
-		"detectedDocumentType": "pet passport",
-		"confidence": 0.94,
-		"rawExtractedText": "...",
-		"missingFields": [],
-		"isExpired": false,
-		"warnings": [],
-		"source": "gemini"
-	}
-}
-```
+## Deployment
 
-#### Example error response
+The service ships as a Docker image (see `Dockerfile` and `docker-compose.yml`). This repository contains no Kubernetes manifests.
 
-```json
-{
-	"success": false,
-	"error": "File type .txt not supported"
-}
-```
+## CI/CD
 
-## 🔁 OCR Pipeline
+This repository contains no CI pipeline definition.
 
-1. The API receives an uploaded document and validates the file type.
-2. PDFs are converted to images with `pdf2image`; image uploads are processed directly.
-3. The service tries Gemini 1.5 Flash first for structured extraction.
-4. If Gemini is unavailable, misconfigured, or returns low-quality output, the service falls back to Tesseract OCR.
-5. Regex parsing and date normalization refine the fallback output.
-6. The final response includes the extracted fields, confidence score, missing fields, expiration status, warnings, and the extraction source.
+## Security notes
 
-## 🗂️ Project Structure
+- API keys are never committed. `.env` is listed in `.gitignore`, and only `.env.example` (variable names with placeholder values) is versioned.
+- To run the service, recreate `.env` from `.env.example` with your own keys.
+- Uploaded documents may contain personal data. They are stored temporarily in `temp_uploads/`, which is excluded from Git.
 
-```text
-elif-ocr-service/
-├── main.py
-├── ocr_engine.py
-├── requirements.txt
-├── README.md
-├── temp_uploads/
-└── .gitattributes
-```
+## Author
 
-## 🔗 Integration
-
-This microservice is designed to work with the main pet transit platform as a dedicated OCR and document intelligence layer. The Angular frontend uploads files, the Spring Boot backend orchestrates the flow, and this service handles the actual extraction work.
-
-
+**Ezer Abrougui**

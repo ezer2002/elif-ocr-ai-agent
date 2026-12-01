@@ -64,11 +64,8 @@ def extract_with_openai(image_path: str, document_type: str) -> dict:
         return None
 
     try:
-        print(os.getenv('OPENAI_API_KEY'))
         api_key = os.getenv('OPENAI_API_KEY')
         logger.info(f"[OCR] OpenAI key present: {bool(api_key)}")
-        logger.info(f"[OCR] OpenAI key starts with: {api_key[:8] if api_key else 'MISSING'}")
-        logger.warning(f"[OCR] OpenAI key starts with: {api_key[:8] if api_key else 'MISSING'}")
 
         if not api_key:
             logger.warning("[OCR] No OPENAI_API_KEY - skipping")
